@@ -4,6 +4,7 @@
 
 import torch
 import torch.nn as nn
+from torch.autograd.function import once_differentiable
 
 
 class SiLU(nn.Module):
@@ -55,6 +56,65 @@ class WaLU(nn.Module):
         return torch.maximum(lower.to(x.dtype), torch.minimum(upper.to(x.dtype), x))
 
 
+class _SineReLUWaLUFunction(torch.autograd.Function):
+    @staticmethod
+    @torch.amp.custom_fwd(device_type="cuda")
+    def forward(ctx, x, epsilon):
+        ctx.save_for_backward(x)
+        wave = epsilon * (torch.sin(x) - torch.cos(x))
+        return torch.maximum(wave, x)
+
+    @staticmethod
+    @torch.amp.custom_bwd(device_type="cuda")
+    @once_differentiable
+    def backward(ctx, grad_output):
+        x, = ctx.saved_tensors
+        dims = tuple(range(1, x.ndim))
+        stats_dtype = torch.float32 if x.dtype in (torch.float16, torch.bfloat16) else x.dtype
+        negative = x < 0
+        positive = x > 0
+        negative_count = negative.sum(dim=dims, keepdim=True).clamp_min(1)
+        positive_count = positive.sum(dim=dims, keepdim=True).clamp_min(1)
+        lower = torch.where(negative, x, 0.0).sum(
+            dim=dims, keepdim=True, dtype=stats_dtype
+        ) / negative_count
+        upper = torch.where(positive, x, 0.0).sum(
+            dim=dims, keepdim=True, dtype=stats_dtype
+        ) / positive_count
+
+        # Match WaLU's rounded bounds and minimum/maximum tie gradients.
+        lower = lower.to(x.dtype)
+        upper = upper.to(x.dtype)
+        inner = torch.minimum(upper, x)
+        lower_weight = (inner < lower).to(stats_dtype) + 0.5 * (inner == lower)
+        upper_weight = (x > upper).to(stats_dtype) + 0.5 * (x == upper)
+        grad = grad_output.to(stats_dtype)
+        lower_grad = (grad * lower_weight).sum(dim=dims, keepdim=True)
+        inner_grad = grad * (1 - lower_weight)
+        upper_grad = (inner_grad * upper_weight).sum(dim=dims, keepdim=True)
+        input_grad = inner_grad * (1 - upper_weight)
+
+        # Clipped outputs also send gradients through their sign's mean.
+        input_grad = input_grad + torch.where(negative, lower_grad / negative_count, 0.0)
+        input_grad = input_grad + torch.where(positive, upper_grad / positive_count, 0.0)
+        return input_grad.to(x.dtype), None
+
+
+class SineReLUWaLU(SineReLU):
+    """SineReLU outputs with a first-order WaLU surrogate backward pass.
+
+    WaLU's per-sample means are computed only in backward, including their
+    derivatives. Inference uses ordinary SineReLU without WaLU statistics.
+    """
+
+    def forward(self, x):
+        if x.ndim < 2:
+            raise ValueError("SineReLUWaLU expects a batched tensor with at least two dimensions")
+        if torch.is_grad_enabled() and x.requires_grad:
+            return _SineReLUWaLUFunction.apply(x, self.epsilon)
+        return super().forward(x)
+
+
 def get_activation(name="silu", inplace=True):
     if name == "silu":
         module = nn.SiLU(inplace=inplace)
@@ -66,6 +126,8 @@ def get_activation(name="silu", inplace=True):
         module = WaLU()
     elif name == "sinerelu":
         module = SineReLU()
+    elif name == "sinerelu_walu":
+        module = SineReLUWaLU()
     else:
         raise AttributeError("Unsupported act type: {}".format(name))
     return module
