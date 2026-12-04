@@ -44,6 +44,21 @@ ln -s /path/to/your/COCO ./datasets/COCO
 
 Step2. Reproduce our results on COCO by specifying -n:
 
+The training CLI uses Typer with Rich help panels and error messages. All existing
+option names, aliases, and defaults are retained; use `poetry run python tools/train.py --help`
+or `-h` to inspect them. Put training flags before trailing experiment `KEY VALUE`
+overrides, for example:
+
+```shell
+poetry run python tools/train.py -n yolox-s --device cuda -d 1 -b 8 --fp16 \
+  -expn yolox_s_sinerelu act sinerelu
+```
+
+`--cache` alone means RAM caching; `--cache ram`, `--cache disk`, and `--cache=disk`
+also work. When using overrides, write `--cache ram act walu` or put another
+training flag between bare `--cache` and the overrides; otherwise the first
+override key is interpreted as the cache mode, matching the original CLI.
+
 ```shell
 python tools/train.py -n yolox-s -d 8 -b 64 --fp16 -o [--cache]
                          yolox-m
