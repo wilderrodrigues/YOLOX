@@ -113,7 +113,7 @@ def test_rich_help_has_all_original_flags_without_starting_training(monkeypatch,
 
 
 @pytest.mark.parametrize("argv", [
-    ["--unknown"], ["--batch-size", "nope"], ["--devices", "nope"], ["--device", "mps"],
+    ["--unknown"], ["--batch-size", "nope"], ["--devices", "nope"], ["--device", "invalid"],
     ["--name"], ["--name", "--resume"], ["--ckpt", "--fp16"], ["act"],
     ["--cache", "act", "walu"],
 ])

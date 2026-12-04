@@ -13,7 +13,7 @@ import torch.backends.cudnn as cudnn
 
 from yolox.exp import Exp, get_exp
 from yolox.core import Trainer
-from yolox.utils import configure_module, configure_omp
+from yolox.utils import configure_device, configure_module, configure_omp
 from yolox.tools.train import make_parser
 
 
@@ -75,7 +75,7 @@ def main(exp: Exp, args):
 
     # set environment variables for distributed training
     configure_omp()
-    cudnn.benchmark = True
+    cudnn.benchmark = args.device == "cuda"
 
     visualizer = AssignVisualizer(exp, args)
     visualizer.train()
@@ -84,6 +84,7 @@ def main(exp: Exp, args):
 if __name__ == "__main__":
     configure_module()
     args = assign_vis_parser().parse_args()
+    configure_device(args)
     exp = get_exp(args.exp_file, args.name)
     exp.merge(args.opts)
 

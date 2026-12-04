@@ -25,6 +25,7 @@ class Device(str, Enum):
     auto = "auto"
     cpu = "cpu"
     cuda = "cuda"
+    mps = "mps"
 
 
 def takes_separate_value(token, value_options):
@@ -167,7 +168,7 @@ def cli(
         "-n", "--name", help="Model name, such as yolox-s.", rich_help_panel="Experiment",
     )] = None,
     device: Annotated[Device, typer.Option(
-        "--device", help="Training device; auto selects CUDA when available.",
+        "--device", help="Training device; auto selects CUDA, then MPS, then CPU.",
         rich_help_panel="Training",
     )] = Device.auto,
     dist_backend: Annotated[str, typer.Option(

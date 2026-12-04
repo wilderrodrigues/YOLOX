@@ -12,12 +12,12 @@ import torch
 
 from yolox.exp import get_exp
 from yolox.models.network_blocks import get_activation
-from yolox.utils import get_device
+from yolox.utils import get_device, synchronize_device
 
 
 def make_parser():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
+    parser.add_argument("--device", choices=("auto", "cpu", "cuda", "mps"), default="auto")
     parser.add_argument("-b", "--batch-size", type=int, default=8)
     parser.add_argument("--sizes", nargs="+", type=int, default=[640, 800])
     parser.add_argument(
@@ -34,15 +34,14 @@ def make_parser():
 
 
 def measure_step(step, args, device):
-    """Time warmed-up steps, synchronizing CUDA outside the measured loop."""
+    """Time warmed-up steps, synchronizing the accelerator around the measured loop."""
+    synchronize_device(device)
     if device.type == "cuda":
-        torch.cuda.synchronize(device)
         torch.cuda.reset_peak_memory_stats(device)
     start = time.perf_counter()
     for _ in range(args.iterations):
         loss = step()
-    if device.type == "cuda":
-        torch.cuda.synchronize(device)
+    synchronize_device(device)
     elapsed = time.perf_counter() - start
     result = {
         "status": "ok",
@@ -54,6 +53,10 @@ def measure_step(step, args, device):
     if device.type == "cuda":
         result["peak_allocated_mib"] = torch.cuda.max_memory_allocated(device) / 2**20
         result["peak_reserved_mib"] = torch.cuda.max_memory_reserved(device) / 2**20
+    elif device.type == "mps":
+        # MPS exposes current tensor/driver allocations, not CUDA-style peak statistics.
+        result["current_allocated_mib"] = torch.mps.current_allocated_memory() / 2**20
+        result["driver_allocated_mib"] = torch.mps.driver_allocated_memory() / 2**20
     if loss is not None:
         finite = torch.isfinite(loss).item()
         result["final_loss"] = float(loss) if finite else None
@@ -148,13 +151,14 @@ def main():
         parser.error("image sizes must be multiples of 32 and at least 64")
     device = get_device(args.device)
     if args.fp16 and device.type != "cuda":
-        parser.error("--fp16 requires CUDA; use FP32 for the CPU benchmark")
+        parser.error("--fp16 requires CUDA; use FP32 for CPU or MPS benchmarks")
     torch.backends.cudnn.benchmark = device.type == "cuda"
     report = {
         "torch_version": torch.__version__,
         "cuda_version": torch.version.cuda,
         "device": str(device),
-        "device_name": torch.cuda.get_device_name(device) if device.type == "cuda" else "CPU",
+        "device_name": torch.cuda.get_device_name(device) if device.type == "cuda"
+        else ("Apple MPS" if device.type == "mps" else "CPU"),
         "model": "yolox-s",
         "batch_size": args.batch_size,
         "fp16": args.fp16,
@@ -171,12 +175,18 @@ def main():
                 gc.collect()
                 if device.type == "cuda":
                     torch.cuda.empty_cache()
+                elif device.type == "mps":
+                    torch.mps.empty_cache()
                 torch.manual_seed(args.seed)
                 benchmark = benchmark_activation if scope == "activation" else benchmark_model
                 print(f"Benchmarking {name}: {scope}, {size}x{size}", file=sys.stderr, flush=True)
                 try:
                     result = benchmark(args, device, name, size)
                 except torch.cuda.OutOfMemoryError:
+                    result = {"status": "out_of_memory"}
+                except RuntimeError as error:
+                    if device.type != "mps" or "MPS backend out of memory" not in str(error):
+                        raise
                     result = {"status": "out_of_memory"}
                 result.update(activation=name, scope=scope, image_size=size)
                 report["results"].append(result)

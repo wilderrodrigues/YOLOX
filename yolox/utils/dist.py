@@ -20,6 +20,8 @@ import numpy as np
 import torch
 from torch import distributed as dist
 
+from .device import get_device, synchronize_device
+
 __all__ = [
     "get_num_devices",
     "wait_for_the_master",
@@ -280,8 +282,7 @@ def shared_random_seed():
     return all_ints[0]
 
 
-def time_synchronized():
+def time_synchronized(device="auto"):
     """pytorch-accurate time"""
-    if torch.cuda.is_available():
-        torch.cuda.synchronize()
+    synchronize_device(get_device(device))
     return time.time()

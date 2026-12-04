@@ -269,7 +269,9 @@ class Trainer:
                 ["{}: {:.3f}s".format(k, v.avg) for k, v in time_meter.items()]
             )
 
-            mem_str = "gpu mem: {:.0f}Mb, mem: {:.1f}Gb".format(gpu_mem_usage(), mem_usage())
+            mem_str = "gpu mem: {:.0f}Mb, mem: {:.1f}Gb".format(
+                gpu_mem_usage(self.device), mem_usage()
+            )
 
             logger.info(
                 "{}, {}, {}, {}, lr: {:.3e}".format(

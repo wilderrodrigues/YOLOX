@@ -48,10 +48,11 @@ def create_yolox_model(name: str, pretrained: bool = True, num_classes: int = 80
         YOLOX model (nn.Module)
     """
     from yolox.exp import Exp, get_exp
+    from yolox.utils.device import get_device
 
     if device is None:
-        device = "cuda:0" if torch.cuda.is_available() else "cpu"
-    device = torch.device(device)
+        device = "cuda:0" if torch.cuda.is_available() else "auto"
+    device = get_device(device)
 
     assert name in _CKPT_FULL_PATH or name == "yolox_custom", \
         f"user should use one of value in {_CKPT_FULL_PATH.keys()} or \"yolox_custom\""

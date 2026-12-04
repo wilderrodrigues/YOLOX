@@ -115,6 +115,9 @@ mean step time, images per second, peak CUDA allocated/reserved memory in MiB,
 and the PyTorch/device/seed settings. Memory numbers include the live model,
 optimizer, and inputs; CPU memory fields are null. Model results include final
 loss, gradient scale, and the number of optimizer updates during timed steps.
+Use `--device mps` without `--fp16` for Apple GPU measurements. MPS timings
+synchronize Metal; its current tensor/driver allocations are reported separately
+from the CUDA peak fields, which remain null on MPS.
 Out-of-memory cases are reported so the remaining cases can continue. Results
 are also saved after each completed case when `--output` is supplied.
 

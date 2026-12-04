@@ -6,7 +6,7 @@ from .boxes import *
 from .checkpoint import load_ckpt, save_checkpoint
 from .compat import meshgrid
 from .demo_utils import *
-from .device import configure_device, get_device
+from .device import configure_device, get_device, synchronize_device
 from .dist import *
 from .ema import *
 from .logger import WandbLogger, setup_logger

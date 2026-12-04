@@ -4,6 +4,8 @@
 
 import torch
 
+from yolox.utils.device import get_device
+
 
 class DataPrefetcher:
     """
@@ -15,7 +17,7 @@ class DataPrefetcher:
 
     def __init__(self, loader, device=None):
         self.loader = iter(loader)
-        self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+        self.device = get_device(device or "auto")
         self.stream = torch.cuda.Stream(device=self.device) if self.device.type == "cuda" else None
         self.preload()
 

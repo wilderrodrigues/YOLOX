@@ -7,7 +7,6 @@ import io
 import itertools
 import json
 import tempfile
-import time
 from collections import ChainMap, defaultdict
 from loguru import logger
 from tabulate import tabulate
@@ -166,21 +165,21 @@ class COCOEvaluator:
                 # skip the last iters since batchsize might be not enough for batch inference
                 is_time_record = cur_iter < len(self.dataloader) - 1
                 if is_time_record:
-                    start = time.time()
+                    start = time_synchronized(device)
 
                 outputs = model(imgs)
                 if decoder is not None:
-                    outputs = decoder(outputs, dtype=outputs.type())
+                    outputs = decoder(outputs, dtype=outputs.dtype)
 
                 if is_time_record:
-                    infer_end = time_synchronized()
+                    infer_end = time_synchronized(device)
                     inference_time += infer_end - start
 
                 outputs = postprocess(
                     outputs, self.num_classes, self.confthre, self.nmsthre
                 )
                 if is_time_record:
-                    nms_end = time_synchronized()
+                    nms_end = time_synchronized(device)
                     nms_time += nms_end - infer_end
 
             data_list_elem, image_wise_data = self.convert_to_coco_format(
