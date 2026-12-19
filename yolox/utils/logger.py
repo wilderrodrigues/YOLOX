@@ -6,6 +6,7 @@ import os
 import sys
 from collections import defaultdict
 from loguru import logger
+from rich.logging import RichHandler
 
 import cv2
 import numpy as np
@@ -79,13 +80,14 @@ def redirect_sys_output(log_level="INFO"):
     sys.stdout = redirect_logger
 
 
-def setup_logger(save_dir, distributed_rank=0, filename="log.txt", mode="a"):
+def setup_logger(save_dir, distributed_rank=0, filename="log.txt", mode="a", console=None):
     """setup logger for training and testing.
     Args:
         save_dir(str): location to save log file
         distributed_rank(int): device rank when multi-gpu environment
         filename (string): log save name.
         mode(str): log file write mode, `append` or `override`. default is `a`.
+        console: optional Rich console shared with the training progress display.
 
     Return:
         logger instance.
@@ -102,12 +104,14 @@ def setup_logger(save_dir, distributed_rank=0, filename="log.txt", mode="a"):
         os.remove(save_file)
     # only keep logger in rank0 process
     if distributed_rank == 0:
-        logger.add(
-            sys.stderr,
-            format=loguru_format,
-            level="INFO",
-            enqueue=True,
-        )
+        if console is None:
+            logger.add(sys.stderr, format=loguru_format, level="INFO", enqueue=True)
+        else:
+            logger.add(
+                RichHandler(console=console, show_path=False, log_time_format="[%H:%M:%S]"),
+                format="{message}", level="INFO",
+                filter=lambda record: record["extra"].get("console", True),
+            )
         logger.add(save_file)
 
     # redirect stdout/stderr to loguru

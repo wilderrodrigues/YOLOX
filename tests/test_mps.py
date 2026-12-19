@@ -77,7 +77,6 @@ def test_train_cli_launches_mps_with_normalized_arguments(monkeypatch):
     exp, args = launch.call_args.kwargs["args"]
     assert args.device == "mps" and not args.fp16 and not args.occupy
     assert exp.act == "walu"
-    assert train.make_parser().parse_args(["--device", "mps"]).device == "mps"
 
 
 @requires_mps

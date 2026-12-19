@@ -2,16 +2,15 @@
 # -*- coding:utf-8 -*-
 # Copyright (c) Megvii, Inc. and its affiliates.
 
-import argparse
 import random
 import re
 import warnings
 from enum import Enum
-from typing import Annotated, get_args, get_type_hints
+from types import SimpleNamespace
+from typing import Annotated
 import typer
 from loguru import logger
 from typer.core import TyperCommand
-from typer.main import get_command
 
 import torch
 import torch.backends.cudnn as cudnn
@@ -41,7 +40,7 @@ def takes_separate_value(token, value_options):
 
 
 class TrainingCommand(TyperCommand):
-    """Preserve argparse's optional --cache value before the override remainder."""
+    """Normalize optional --cache values before Typer parses the command."""
 
     def parse_args(self, ctx, args):
         args = list(args)
@@ -80,33 +79,14 @@ app = typer.Typer(
 )
 
 
-def make_parser():
-    """Legacy adapter for tools that extend the parser, including visualize_assign.
-
-    Derive flags and defaults from Typer so there is one training option definition.
-    """
-    parser = argparse.ArgumentParser("YOLOX train parser")
-    annotations = get_type_hints(cli, include_extras=True)
-    for param in get_command(app).params:
-        if param.name == "opts":
-            parser.add_argument("opts", nargs=argparse.REMAINDER, help=param.help)
-            continue
-        default = param.default.value if isinstance(param.default, Enum) else param.default
-        options = {"default": default, "help": param.help}
-        if param.is_flag:
-            options["action"] = "store_true"
-        else:
-            value_type = get_args(annotations[param.name])[0]
-            if type(None) in get_args(value_type):
-                value_type = next(arg for arg in get_args(value_type) if arg is not type(None))
-            if issubclass(value_type, Enum):
-                options.update(type=str, choices=[item.value for item in value_type])
-            else:
-                options["type"] = value_type
-            if param.name == "cache":
-                options.update(nargs="?", const="ram")
-        parser.add_argument(*param.opts, **options)
-    return parser
+def training_arguments(ctx: typer.Context) -> SimpleNamespace:
+    """Prepare plain, picklable trainer options from Typer's validated values."""
+    args = SimpleNamespace(**ctx.params)
+    args.device = Device(args.device).value
+    args.opts = args.opts or []
+    if len(args.opts) % 2:
+        raise typer.BadParameter("Experiment overrides must be KEY VALUE pairs, e.g. act walu.")
+    return args
 
 
 @logger.catch
@@ -226,11 +206,7 @@ def cli(
     )] = None,
 ):
     """Train a model. Put all training options before experiment KEY VALUE pairs."""
-    args = argparse.Namespace(**ctx.params)
-    args.device = device.value
-    args.opts = opts or []
-    if len(args.opts) % 2:
-        raise typer.BadParameter("Experiment overrides must be KEY VALUE pairs, e.g. act walu.")
+    args = training_arguments(ctx)
     try:
         run_training(args)
     except (ValueError, AssertionError) as error:
