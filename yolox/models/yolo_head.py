@@ -213,6 +213,10 @@ class YOLOXHead(nn.Module):
                 return outputs
 
     def get_output_and_grid(self, output, k, stride, dtype=None):
+        # A finite exp(log_width) can overflow FP16 after multiplying by the stride.
+        # Keep decoded boxes and the subsequent training losses in FP32 under AMP.
+        if output.dtype in (torch.float16, torch.bfloat16):
+            output = output.float()
         grid = self.grids[k]
 
         batch_size = output.shape[0]
@@ -270,8 +274,29 @@ class YOLOXHead(nn.Module):
         obj_preds = outputs[:, :, 4:5]  # [batch, n_anchors_all, 1]
         cls_preds = outputs[:, :, 5:]  # [batch, n_anchors_all, n_cls]
 
-        # calculate targets
-        nlabel = (labels.sum(dim=2) > 0).sum(dim=1)  # number of objects
+        if labels.dtype in (torch.float16, torch.bfloat16):
+            labels = labels.float()
+
+        # Read target counts and validate inputs in one device-to-host transfer.
+        # Otherwise a bad class ID or NaN probability can assert inside a CUDA kernel.
+        nlabel = (labels.sum(dim=2) > 0).sum(dim=1)
+        classes = labels[..., 0]
+        valid_classes = ((classes >= 0) & (classes < self.num_classes)
+                         & (classes == classes.trunc())).all()
+        finite_outputs = torch.isfinite(outputs).all()
+        *label_counts, classes_ok, outputs_ok = torch.cat(
+            (nlabel, valid_classes.reshape(1), finite_outputs.reshape(1))
+        ).tolist()
+        if not classes_ok:
+            raise ValueError(
+                f"Training target class IDs must be integers in [0, {self.num_classes}). "
+                "Check num_classes and the dataset's category mapping."
+            )
+        if not outputs_ok:
+            raise RuntimeError(
+                "Training produced non-finite box predictions or class/objectness logits "
+                "before label assignment."
+            )
 
         total_num_anchors = outputs.shape[1]
         x_shifts = torch.cat(x_shifts, 1)  # [1, n_anchors_all]
@@ -289,8 +314,7 @@ class YOLOXHead(nn.Module):
         num_fg = 0.0
         num_gts = 0.0
 
-        for batch_idx in range(outputs.shape[0]):
-            num_gt = int(nlabel[batch_idx])
+        for batch_idx, num_gt in enumerate(label_counts):
             num_gts += num_gt
             if num_gt == 0:
                 cls_target = outputs.new_zeros((0, self.num_classes))
