@@ -2,19 +2,32 @@
 # Copyright (c) Megvii, Inc. and its affiliates.
 
 import os
-import sys
 import random
+import sys
 import time
 import warnings
+from inspect import Parameter, signature
+from typing import Annotated
+import typer
 from loguru import logger
 
 import torch
 import torch.backends.cudnn as cudnn
 
-from yolox.exp import Exp, get_exp
 from yolox.core import Trainer
-from yolox.utils import configure_module, configure_omp
-from yolox.tools.train import make_parser
+from yolox.exp import Exp, get_exp
+from yolox.tools.train import TrainingCommand
+from yolox.tools.train import cli as training_cli
+from yolox.tools.train import training_arguments
+from yolox.utils import configure_device, configure_module, configure_omp
+
+app = typer.Typer(
+    help="Visualize YOLOX label assignments using the training options.",
+    add_completion=False,
+    rich_markup_mode="rich",
+    pretty_exceptions_show_locals=False,
+    context_settings={"help_option_names": ["-h", "--help"], "allow_interspersed_args": False},
+)
 
 
 class AssignVisualizer(Trainer):
@@ -55,12 +68,6 @@ class AssignVisualizer(Trainer):
         logger.info("Finish visualize assignment, exit...")
 
 
-def assign_vis_parser():
-    parser = make_parser()
-    parser.add_argument("--max-batch", type=int, default=1, help="max batch of images to visualize")
-    return parser
-
-
 @logger.catch
 def main(exp: Exp, args):
     if exp.seed is not None:
@@ -75,15 +82,15 @@ def main(exp: Exp, args):
 
     # set environment variables for distributed training
     configure_omp()
-    cudnn.benchmark = True
+    cudnn.benchmark = args.device == "cuda"
 
     visualizer = AssignVisualizer(exp, args)
     visualizer.train()
 
 
-if __name__ == "__main__":
+def run_visualization(args):
     configure_module()
-    args = assign_vis_parser().parse_args()
+    configure_device(args)
     exp = get_exp(args.exp_file, args.name)
     exp.merge(args.opts)
 
@@ -91,3 +98,32 @@ if __name__ == "__main__":
         args.experiment_name = exp.exp_name
 
     main(exp, args)
+
+
+@app.command(cls=TrainingCommand)
+def cli(
+    ctx: typer.Context,
+    max_batch: Annotated[int, typer.Option(
+        "--max-batch", help="Maximum number of image batches to visualize.",
+        rich_help_panel="Visualization",
+    )] = 1,
+    **training_options,
+):
+    """Put all options before experiment KEY VALUE pairs."""
+    args = training_arguments(ctx)
+    try:
+        run_visualization(args)
+    except (ValueError, AssertionError) as error:
+        raise typer.BadParameter(str(error)) from error
+
+
+# Reuse the training command's typed options, with --max-batch added above.
+cli.__signature__ = signature(cli).replace(parameters=[
+    param for param in signature(cli).parameters.values() if param.kind != Parameter.VAR_KEYWORD
+] + [
+    param for name, param in signature(training_cli).parameters.items() if name != "ctx"
+])
+
+
+if __name__ == "__main__":
+    app()

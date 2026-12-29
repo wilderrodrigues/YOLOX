@@ -14,7 +14,7 @@ import torch
 from yolox.data.data_augment import ValTransform
 from yolox.data.datasets import COCO_CLASSES
 from yolox.exp import get_exp
-from yolox.utils import fuse_model, get_device, get_model_info, postprocess, vis
+from yolox.utils import fuse_model, get_device, get_model_info, postprocess, time_synchronized, vis
 
 IMAGE_EXT = [".jpg", ".jpeg", ".webp", ".bmp", ".png"]
 
@@ -49,9 +49,9 @@ def make_parser():
     parser.add_argument(
         "--device",
         default="auto",
-        choices=("auto", "cpu", "cuda", "gpu"),
+        choices=("auto", "cpu", "cuda", "mps", "gpu"),
         type=str,
-        help="execution device; auto selects CUDA when available, otherwise CPU",
+        help="execution device; auto selects CUDA, then MPS, then CPU",
     )
     parser.add_argument("--conf", default=0.3, type=float, help="test conf")
     parser.add_argument("--nms", default=0.3, type=float, help="test nms threshold")
@@ -117,8 +117,8 @@ class Predictor(object):
         self.confthre = exp.test_conf
         self.nmsthre = exp.nmsthre
         self.test_size = exp.test_size
-        self.device = device
-        self.fp16 = fp16
+        self.device = get_device(device)
+        self.fp16 = fp16 and self.device.type == "cuda"
         self.preproc = ValTransform(legacy=legacy)
         if trt_file is not None:
             from torch2trt import TRTModule
@@ -148,22 +148,18 @@ class Predictor(object):
 
         img, _ = self.preproc(img, None, self.test_size)
         img = torch.from_numpy(img).unsqueeze(0)
-        img = img.float()
-        if self.device == "gpu":
-            img = img.cuda()
-            if self.fp16:
-                img = img.half()  # to FP16
+        img = img.to(self.device, dtype=torch.float16 if self.fp16 else torch.float32)
 
         with torch.no_grad():
-            t0 = time.time()
+            t0 = time_synchronized(self.device)
             outputs = self.model(img)
             if self.decoder is not None:
-                outputs = self.decoder(outputs, dtype=outputs.type())
+                outputs = self.decoder(outputs, dtype=outputs.dtype)
             outputs = postprocess(
                 outputs, self.num_classes, self.confthre,
                 self.nmsthre, class_agnostic=True
             )
-            logger.info("Infer time: {:.4f}s".format(time.time() - t0))
+            logger.info("Infer time: {:.4f}s".format(time_synchronized(self.device) - t0))
         return outputs, img_info
 
     def visual(self, output, img_info, cls_conf=0.35):
@@ -257,9 +253,9 @@ def main(exp, args):
         os.makedirs(vis_folder, exist_ok=True)
 
     device = get_device("cuda" if args.trt else args.device)
-    args.device = "gpu" if device.type == "cuda" else "cpu"
+    args.device = device.type
     if args.fp16 and device.type != "cuda":
-        logger.warning("FP16 requires CUDA; using FP32 on CPU")
+        logger.warning("FP16 requires CUDA; using FP32 on {}", device.type.upper())
         args.fp16 = False
 
     logger.info("Args: {}".format(args))
@@ -274,10 +270,9 @@ def main(exp, args):
     model = exp.get_model()
     logger.info("Model Summary: {}".format(get_model_info(model, exp.test_size)))
 
-    if args.device == "gpu":
-        model.cuda()
-        if args.fp16:
-            model.half()  # to FP16
+    model.to(device)
+    if args.fp16:
+        model.half()  # to FP16
     model.eval()
 
     if not args.trt:

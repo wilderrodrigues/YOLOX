@@ -3,8 +3,10 @@
 
 import datetime
 import os
+import sys
 import time
 from loguru import logger
+from rich.console import Console
 
 import torch
 from torch.nn.parallel import DistributedDataParallel as DDP
@@ -33,6 +35,7 @@ from yolox.utils import (
     setup_logger,
     synchronize
 )
+from yolox.utils.training_progress import TrainingProgress
 
 
 class Trainer:
@@ -67,19 +70,23 @@ class Trainer:
         if self.rank == 0:
             os.makedirs(self.file_name, exist_ok=True)
 
+        self.progress = TrainingProgress(Console(file=sys.stderr), enabled=self.rank == 0)
         setup_logger(
             self.file_name,
             distributed_rank=self.rank,
             filename="train_log.txt",
             mode="a",
+            console=self.progress.console,
         )
 
     def train(self):
         self.before_train()
+        self.progress.prepare(self.max_epoch, self.max_iter, self.start_epoch)
         try:
-            self.train_in_epoch()
+            with self.progress:
+                self.train_in_epoch()
         except Exception as e:
-            logger.error("Exception in training: ", e)
+            logger.error("Exception in training: {}", e)
             raise
         finally:
             self.after_train()
@@ -132,8 +139,8 @@ class Trainer:
         )
 
     def before_train(self):
-        logger.info("args: {}".format(self.args))
-        logger.info("exp value:\n{}".format(self.exp))
+        logger.bind(console=False).info("args: {}".format(self.args))
+        logger.bind(console=False).info("exp value:\n{}".format(self.exp))
 
         # model related init
         if self.device.type == "cuda":
@@ -181,6 +188,7 @@ class Trainer:
         self.evaluator = self.exp.get_evaluator(
             batch_size=self.args.batch_size, is_distributed=self.is_distributed
         )
+        self.evaluator.progress = self.progress
         # Tensorboard and Wandb loggers
         if self.rank == 0:
             if self.args.logger == "tensorboard":
@@ -198,7 +206,8 @@ class Trainer:
                 raise ValueError("logger must be either 'tensorboard', 'mlflow' or 'wandb'")
 
         logger.info("Training start...")
-        logger.info("\n{}".format(model))
+        logger.info("Detailed logs: {}", os.path.join(self.file_name, "train_log.txt"))
+        logger.bind(console=False).info("\n{}".format(model))
 
     def after_train(self):
         logger.info(
@@ -219,6 +228,7 @@ class Trainer:
                                                 metadata=metadata)
 
     def before_epoch(self):
+        self.progress.begin_epoch(self.epoch + 1, self.max_epoch)
         logger.info("---> start train epoch{}".format(self.epoch + 1))
 
         if self.epoch + 1 == self.max_epoch - self.exp.no_aug_epochs or self.no_aug:
@@ -250,7 +260,8 @@ class Trainer:
             * reset setting of resize
         """
         # log needed information
-        if (self.iter + 1) % self.exp.print_interval == 0:
+        self.progress.advance_training()
+        if (self.iter + 1) % self.exp.print_interval == 0 or self.iter + 1 == self.max_iter:
             # TODO check ETA logic
             left_iters = self.max_iter * self.max_epoch - (self.progress_in_iter + 1)
             eta_seconds = self.meter["iter_time"].global_avg * left_iters
@@ -269,9 +280,18 @@ class Trainer:
                 ["{}: {:.3f}s".format(k, v.avg) for k, v in time_meter.items()]
             )
 
-            mem_str = "gpu mem: {:.0f}Mb, mem: {:.1f}Gb".format(gpu_mem_usage(), mem_usage())
+            gpu_mb, ram_gb = gpu_mem_usage(self.device), mem_usage()
+            mem_str = "gpu mem: {:.0f}Mb, mem: {:.1f}Gb".format(gpu_mb, ram_gb)
 
-            logger.info(
+            self.progress.update_metrics(
+                losses={k: v.latest for k, v in loss_meter.items()},
+                lr=self.meter["lr"].latest,
+                iter_time=self.meter["iter_time"].avg,
+                data_time=self.meter["data_time"].avg,
+                gpu_mb=gpu_mb, ram_gb=ram_gb, input_size=self.input_size,
+            )
+
+            logger.bind(console=self.progress.disable).info(
                 "{}, {}, {}, {}, lr: {:.3e}".format(
                     progress_str,
                     mem_str,

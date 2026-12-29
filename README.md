@@ -125,6 +125,15 @@ python -m yolox.tools.train -n yolox-s -d 8 -b 64 --fp16 -o [--cache]
                                yolox-l
                                yolox-x
 ```
+
+```shell
+poetry run python -m yolox.tools.train -n yolox-s --device mps -b 8 \
+  -expn yolox_s_mps act walu \
+  data_dir /Users/wilderrodrigues/dev/datasets/visdrone-COCO num_classes 10 \
+  max_epoch 10 data_num_workers 0 \
+  input_size 320,320 test_size 320,320 multiscale_range 0
+```
+
 * -d: number of gpu devices
 * -b: total batch size, the recommended number for -b is num-gpu * 8
 * --fp16: mixed precision training

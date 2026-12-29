@@ -1,9 +1,10 @@
 from types import SimpleNamespace
 from unittest.mock import patch
-
 import pytest
-import torch
+
 from pycocotools.coco import COCO
+
+import torch
 from torch.utils.data import DataLoader, Dataset
 
 from yolox.core import Trainer
@@ -21,7 +22,8 @@ def arguments(**overrides):
 
 def test_auto_cpu_disables_cuda_options():
     args = arguments(fp16=True, occupy=True)
-    with patch("torch.cuda.is_available", return_value=False):
+    with patch("torch.cuda.is_available", return_value=False), \
+            patch("torch.backends.mps.is_available", return_value=False):
         assert configure_device(args) == 1
     assert args.device == "cpu"
     assert not args.fp16
@@ -94,7 +96,12 @@ class TinyLoader(DataLoader):
         pass
 
 
-def test_cpu_training_evaluation_and_checkpoint(tmp_path):
+@pytest.mark.parametrize("device", [
+    "cpu", pytest.param("mps", marks=pytest.mark.skipif(
+        not torch.backends.mps.is_available(), reason="MPS is not available",
+    )),
+])
+def test_training_evaluation_and_checkpoint(tmp_path, device):
     exp = get_exp(exp_name="yolox-s")
     exp.num_classes = 3
     exp.act = "walu"
@@ -108,14 +115,16 @@ def test_cpu_training_evaluation_and_checkpoint(tmp_path):
     exp.get_data_loader = lambda **kwargs: loader
     exp.get_evaluator = lambda **kwargs: COCOEvaluator(loader, (64, 64), 0.0, 0.65, 3)
     args = arguments(
-        device="cpu", batch_size=2, experiment_name="cpu-smoke", logger="tensorboard",
+        device=device, batch_size=2, experiment_name=f"{device}-smoke", logger="tensorboard",
         cache=None, resume=False, ckpt=None, exp_file=None, start_epoch=None,
     )
     trainer = Trainer(exp, args)
     try:
         trainer.train()
+        assert trainer.device.type == device
+        assert next(trainer.model.parameters()).device.type == device
         for name in ("latest", "last_epoch"):
-            checkpoint = tmp_path / "cpu-smoke" / f"{name}_ckpt.pth"
+            checkpoint = tmp_path / f"{device}-smoke" / f"{name}_ckpt.pth"
             assert checkpoint.is_file()
             state = torch.load(checkpoint, map_location="cpu")
             assert "model" in state

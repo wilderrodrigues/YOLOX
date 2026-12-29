@@ -12,6 +12,7 @@ Welcome to YOLOX's documentation!
    environment
    walu
    sinerelu
+   sinerelu_walu
    model_zoo
 
 .. toctree::
@@ -19,6 +20,7 @@ Welcome to YOLOX's documentation!
    :caption: Tutorials
 
    train_custom_data
+   coco_converter
 
 .. toctree::
    :maxdepth: 2

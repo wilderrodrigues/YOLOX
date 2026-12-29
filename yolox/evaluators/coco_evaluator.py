@@ -6,12 +6,13 @@ import contextlib
 import io
 import itertools
 import json
+import sys
 import tempfile
-import time
 from collections import ChainMap, defaultdict
 from loguru import logger
+from rich.console import Console
+from rich.progress import track
 from tabulate import tabulate
-from tqdm import tqdm
 
 import numpy as np
 
@@ -92,6 +93,7 @@ class COCOEvaluator:
         testdev: bool = False,
         per_class_AP: bool = True,
         per_class_AR: bool = True,
+        progress=None,
     ):
         """
         Args:
@@ -103,6 +105,7 @@ class COCOEvaluator:
             nmsthre: IoU threshold of non-max supression ranging from 0 to 1.
             per_class_AP: Show per class AP during evalution or not. Default to True.
             per_class_AR: Show per class AR during evalution or not. Default to True.
+            progress: Optional training display shared with validation.
         """
         self.dataloader = dataloader
         self.img_size = img_size
@@ -112,6 +115,7 @@ class COCOEvaluator:
         self.testdev = testdev
         self.per_class_AP = per_class_AP
         self.per_class_AR = per_class_AR
+        self.progress = progress
 
     def evaluate(
         self, model, distributed=False, half=False, trt_file=None,
@@ -141,7 +145,16 @@ class COCOEvaluator:
         ids = []
         data_list = []
         output_data = defaultdict()
-        progress_bar = tqdm if is_main_process() else iter
+        if not is_main_process():
+            progress_bar = iter(self.dataloader)
+        elif self.progress is not None:
+            progress_bar = self.progress.track_validation(self.dataloader)
+        else:
+            console = Console(file=sys.stderr)
+            progress_bar = track(
+                self.dataloader, description="Validation", console=console,
+                disable=not console.is_terminal or console.is_dumb_terminal,
+            )
 
         inference_time = 0
         nms_time = 0
@@ -157,30 +170,28 @@ class COCOEvaluator:
             model(x)
             model = model_trt
 
-        for cur_iter, (imgs, _, info_imgs, ids) in enumerate(
-            progress_bar(self.dataloader)
-        ):
+        for cur_iter, (imgs, _, info_imgs, ids) in enumerate(progress_bar):
             with torch.no_grad():
                 imgs = imgs.to(device=device, dtype=dtype)
 
                 # skip the last iters since batchsize might be not enough for batch inference
                 is_time_record = cur_iter < len(self.dataloader) - 1
                 if is_time_record:
-                    start = time.time()
+                    start = time_synchronized(device)
 
                 outputs = model(imgs)
                 if decoder is not None:
-                    outputs = decoder(outputs, dtype=outputs.type())
+                    outputs = decoder(outputs, dtype=outputs.dtype)
 
                 if is_time_record:
-                    infer_end = time_synchronized()
+                    infer_end = time_synchronized(device)
                     inference_time += infer_end - start
 
                 outputs = postprocess(
                     outputs, self.num_classes, self.confthre, self.nmsthre
                 )
                 if is_time_record:
-                    nms_end = time_synchronized()
+                    nms_end = time_synchronized(device)
                     nms_time += nms_end - infer_end
 
             data_list_elem, image_wise_data = self.convert_to_coco_format(
